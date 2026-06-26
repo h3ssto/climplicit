@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "climplicit"
+version = "0.1.0"
+description = "Derive CLIs implicitly from class definitions"
+requires-python = ">=3.14"
+dependencies = [
+    "rich>=13.0",
+    "hatchling",
+]
+
+[project.optional-dependencies]
+dev = ["editables"]
+
+[project.scripts]
+climplicit-generate = "climplicit.generate:GenerateCLI.main"
+
+[project.entry-points.hatch]
+climplicit = "climplicit.hatch_hook"
+
+[tool.hatch.build.targets.wheel]
+packages = ["climplicit"]
