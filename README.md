@@ -10,10 +10,15 @@ from pathlib import Path
 
 @tool("file-processor", desc="Process and inspect text files")
 class FileProcessor:
-    """Process and inspect text files."""
-
     @command
-    def convert(self, input_file: Path, output_file: Path, encoding: str = "utf-8", uppercase: bool = False):
+    def convert(
+        self,
+        input_file: Path,
+        output_file: Path,
+        encoding: str = "utf-8",
+        uppercase: bool = False,
+        max_lines: int | None = None,
+    ):
         """Convert a text file, optionally transforming its content."""
         ...
 
@@ -25,25 +30,31 @@ class FileProcessor:
 
 ```
 $ file-processor --help
-╭──────────────────────── file-processor ─────────────────────────╮
-│  Process and inspect text files.                                 │
-│                                                                  │
-│  Usage: file-processor <command> [options]                       │
-│                                                                  │
-│  Commands:                                                       │
-│    convert    Convert a text file, optionally transforming its   │
-│               content.                                           │
-│    inspect    Print metadata and a preview of a text file.       │
-│                                                                  │
-│  Run file-processor <command> --help for options.                │
-╰──────────────────────────────────────────────────────────────────╯
+usage: file-processor <command> [options]
+
+│ Process and inspect text files
+
+options:
+  -h, --help                  show this help message and exit
+
+commands:
+  convert                     Convert a text file, optionally transforming its content.
+  inspect                     Print metadata and a preview of a text file.
 
 $ file-processor convert --help
 usage: file-processor convert input-file output-file [options]
 
+│ Convert a text file, optionally transforming its content.
+
+positional arguments:
+  input-file
+  output-file
+
 options:
-  --encoding STR    (default: 'utf-8')
+  -h, --help                  show this help message and exit
+  --encoding STR              ['utf-8']
   --uppercase
+  --max-lines INT             [None]
 ```
 
 ## How annotations map to CLI behaviour
@@ -75,7 +86,7 @@ class Greeter:
 ```
 
 ```
-$ greet --name World --loud   # no "hello" subcommand needed
+$ greet World --loud   # no "hello" subcommand needed
 ```
 
 ## Installing tools into a venv
@@ -83,66 +94,22 @@ $ greet --name World --loud   # no "hello" subcommand needed
 climplicit writes scripts directly into the active venv's `bin/` on demand — no hardcoded entry points, no reinstall loop.
 
 ```bash
-climplicit-generate install --folder <source-root>
+climplicit-generate <source-root>
 ```
 
 `<source-root>` is the directory containing your packages (equivalent to `where` in `find_namespace_packages`). Sibling directories at the same level are also added to `sys.path`, so shared packages like `util/` resolve correctly.
 
 Re-run whenever you add a new `@tool` class.
 
-### Automating with a hatchling build hook
-
-To run `climplicit-generate install` automatically on `pip install -e .`, add a `hatch_build.py` to your project root:
-
-```python
-# hatch_build.py
-import os
-from pathlib import Path
-from hatchling.builders.hooks.plugin.interface import BuildHookInterface
-
-class CustomBuildHook(BuildHookInterface):
-    def initialize(self, version, build_data):
-        if version != "editable" or not os.environ.get("VIRTUAL_ENV"):
-            return
-        from climplicit.generate import _discovered, _load_folder
-        from climplicit.core import _install_venv_script
-        _load_folder(Path(self.config.get("folder", self.root)))
-        for name, entry in _discovered().items():
-            _install_venv_script(name, entry["cls"])
-            print(f"climplicit: installed {name}")
-```
-
-```toml
-# pyproject.toml
-[tool.hatch.build.hooks.custom]
-folder = "plugins"
-```
-
 ## Packaging for distribution
 
-For publishing, generate the `[project.scripts]` block from your annotated classes:
+To print the `[project.scripts]` block for all `@tool` classes in a folder:
 
 ```bash
-climplicit-generate scripts --folder <source-root>
+climplicit-generate <source-root> --print-scripts
 ```
 
-Paste the output into your `pyproject.toml`. The hatchling metadata hook can also do this automatically at build time — see below.
-
-### Hatchling metadata hook (auto entry points on pip install)
-
-```toml
-[build-system]
-requires = ["hatchling", "climplicit"]  # climplicit must be here
-build-backend = "hatchling.build"
-
-[project]
-dynamic = ["scripts"]
-
-[tool.hatch.metadata.hooks.climplicit]
-where = "plugins"   # optional, defaults to project root
-```
-
-> `climplicit` must appear in `[build-system] requires`, not only in `[project] dependencies`. Build dependencies are installed in pip's isolated build environment before the hook runs; runtime dependencies are not.
+Paste the output into your `pyproject.toml` and pip will create the scripts on install.
 
 ## Before climplicit is on PyPI
 

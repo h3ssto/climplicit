@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import argparse as _argparse
 import inspect
-import os
 import sys
-from argparse import ArgumentParser, RawDescriptionHelpFormatter, SUPPRESS
-from pathlib import Path
+from argparse import ArgumentParser, REMAINDER, SUPPRESS
 from typing import Any, get_type_hints
 
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.segment import Segment
 from rich.text import Text
 from rich.theme import Theme
+
 
 class _Blockquote:
     """Renders a renderable with a dim '│ ' prefix on every line — no Panel overhead."""
@@ -20,7 +20,6 @@ class _Blockquote:
         self._renderable = renderable
 
     def __rich_console__(self, console, options):
-        from rich.segment import Segment
         bar = Segment("│ ", console.get_style("dim"))
         child_options = options.update(width=options.max_width - 2)
         first_on_line = True
@@ -33,14 +32,18 @@ class _Blockquote:
                 first_on_line = True
 
 
-console = Console(theme=Theme({
-    "cli.flag.short": "cyan",
-    "cli.flag.long": "bold cyan",
-    "cli.metavar": "dim",
-    "cli.positional": "bold cyan",
-    "cli.section": "bold",
-    "cli.prog": "bold cyan",
-}))
+console = Console(
+    theme=Theme(
+        {
+            "cli.flag.short": "cyan",
+            "cli.flag.long": "bold cyan",
+            "cli.metavar": "dim",
+            "cli.positional": "bold cyan",
+            "cli.section": "bold",
+            "cli.prog": "bold cyan",
+        }
+    )
+)
 
 _COMMAND_ATTR = "_climplicit_command"
 _COMMAND_DESCS_ATTR = "_climplicit_descs"
@@ -84,6 +87,7 @@ def command(
     ignores    — base command params where the base definition wins over the plugin's
     hides      — params to suppress from help display (still parsed with their defaults)
     """
+
     def decorator(f):
         setattr(f, _COMMAND_ATTR, True)
         setattr(f, _COMMAND_DESC_ATTR, inspect.cleandoc(desc) if desc else None)
@@ -96,18 +100,32 @@ def command(
         setattr(f, _COMMAND_IGNORES_ATTR, set(ignores or []))
         setattr(f, _COMMAND_HIDE_ATTR, set(hides or []))
         return f
+
     return decorator(fn) if fn is not None else decorator
 
 
 def tool(name: str, *, desc: str | None = None):
-    """Class decorator: registers the class as a named CLI tool and injects main()."""
+    """Register a class as a named CLI tool.
+
+    Attaches a ``main(argv=None)`` classmethod that parses argv and dispatches
+    to the appropriate ``@command`` method.  Also populates ``REGISTRY`` so
+    external tooling (``climplicit-generate``) can discover all tools in a
+    package without importing them individually.
+
+    The description shown in ``--help`` is resolved in priority order:
+    ``desc`` kwarg → class docstring → empty string.
+    """
+
     def decorator(cls):
-        resolved_desc = (inspect.cleandoc(desc) if desc else None) or inspect.getdoc(cls) or ""
+        resolved_desc = (
+            (inspect.cleandoc(desc) if desc else None) or inspect.getdoc(cls) or ""
+        )
         setattr(cls, _CLI_NAME_ATTR, name)
         setattr(cls, _CLI_DESC_ATTR, resolved_desc)
 
         def main(klass, argv=None):
             _run(klass, argv)
+
         main.__name__ = "main"
         main.__qualname__ = f"{cls.__qualname__}.main"
         main.__module__ = cls.__module__
@@ -118,52 +136,9 @@ def tool(name: str, *, desc: str | None = None):
             "entry_point": f"{cls.__module__}:{cls.__qualname__}.main",
         }
         return cls
+
     return decorator
 
-
-def _find_source_root(cls) -> Path | None:
-    module = sys.modules.get(cls.__module__)
-    if not module or not hasattr(module, "__file__"):
-        return None
-    module_file = Path(module.__file__).resolve()
-    for entry in sys.path:
-        if not entry:
-            continue
-        try:
-            module_file.relative_to(Path(entry).resolve())
-            return Path(entry).resolve()
-        except ValueError:
-            continue
-    return None
-
-
-def _install_venv_script(name: str, cls) -> None:
-    venv = os.environ.get("VIRTUAL_ENV")
-    if not venv:
-        return
-
-    source_root = _find_source_root(cls)
-    path_lines = ""
-    if source_root:
-        path_lines = (
-            f'sys.path.insert(0, "{source_root.parent}")\n'
-            f'sys.path.insert(0, "{source_root}")\n'
-        )
-
-    python = Path(venv) / "bin" / "python"
-    script = Path(venv) / "bin" / name
-    content = (
-        f"#!{python}\n"
-        f"import sys\n"
-        f"{path_lines}"
-        f"from {cls.__module__} import {cls.__qualname__}\n"
-        f"if __name__ == '__main__':\n"
-        f"    {cls.__qualname__}.main()\n"
-    )
-    if script.exists() and script.read_text() == content:
-        return
-    script.write_text(content)
-    script.chmod(0o755)
 
 
 def _is_command(fn) -> bool:
@@ -195,10 +170,12 @@ def _resolve_value_spec(spec) -> tuple:
 
     if isinstance(spec, list):
         lower = [str(v).lower() for v in spec]
+
         def _choice(val):
             if val.lower() in lower:
                 return val.lower()
             raise ArgumentTypeError(f"choose from: {', '.join(lower)}")
+
         return _choice, lower
 
     if isinstance(spec, type):
@@ -224,7 +201,15 @@ def _add_param(
     validators: dict[str, Any] | None = None,
     shorts: dict[str, str] | None = None,
     hides: set | None = None,
-):
+) -> None:
+    """Add a single function parameter to *parser* as an argparse argument.
+
+    Required parameters (no default) become positionals; ``bool`` defaults
+    become ``store_true``/``store_false`` flags; everything else becomes a
+    typed ``--flag``.  Parameters listed in *hides* are added with
+    ``help=SUPPRESS`` so they still receive their default value but are
+    invisible in ``--help`` output.
+    """
     from argparse import ArgumentTypeError
 
     hidden = name in (hides or set())
@@ -248,12 +233,14 @@ def _add_param(
     validator = (validators or {}).get(name)
     if validator is not None:
         inner = hint
+
         def _validated(val, _inner=inner, _v=validator):
             converted = _inner(val) if _inner is not str else val
             ok, err = _v(converted)
             if not ok:
                 raise ArgumentTypeError(err)
             return converted
+
         _validated.__name__ = getattr(inner, "__name__", "value")
         hint = _validated
 
@@ -265,29 +252,60 @@ def _add_param(
 
     if required:
         meta = f"{kebab} {' | '.join(choices)}" if choices else kebab
-        parser.add_argument(name, type=hint, metavar=meta, choices=choices, help=SUPPRESS if hidden else custom_help or None)
+        parser.add_argument(
+            name,
+            type=hint,
+            metavar=meta,
+            choices=choices,
+            help=SUPPRESS if hidden else custom_help or None,
+        )
     elif hint is bool:
         flags = [f"-{short}", flag] if short else [flag]
-        parser.add_argument(*flags, action="store_false" if default else "store_true", dest=name, default=bool(default), help=SUPPRESS if hidden else custom_help or None)
+        parser.add_argument(
+            *flags,
+            action="store_false" if default else "store_true",
+            dest=name,
+            default=bool(default),
+            help=SUPPRESS if hidden else custom_help or None,
+        )
     else:
         flags = [f"-{short}", flag] if short else [flag]
-        meta = " | ".join(choices) if choices else getattr(hint, "__name__", str(hint)).upper()
+        meta = (
+            " | ".join(choices)
+            if choices
+            else getattr(hint, "__name__", str(hint)).upper()
+        )
         default_hint = f"[{default!r}]"
         help_text = f"{custom_help}  {default_hint}" if custom_help else default_hint
-        parser.add_argument(*flags, type=hint, default=default, metavar=meta, dest=name, help=SUPPRESS if hidden else help_text, choices=choices)
+        parser.add_argument(
+            *flags,
+            type=hint,
+            default=default,
+            metavar=meta,
+            dest=name,
+            help=SUPPRESS if hidden else help_text,
+            choices=choices,
+        )
 
 
 def _apply_compact_usage(parser: ArgumentParser) -> None:
-    positionals = [
-        _snake_to_kebab(a.dest)
-        for a in parser._actions
-        if not a.option_strings
-    ]
+    """Set a compact usage string: ``prog positionals [options] [-- ...]``."""
+    positionals = []
+    has_remainder = False
+    for a in parser._actions:
+        if a.option_strings:
+            continue
+        if a.nargs == REMAINDER:
+            has_remainder = True
+        else:
+            positionals.append(_snake_to_kebab(a.dest))
     pos_str = (" " + " ".join(positionals)) if positionals else ""
-    parser.usage = f"%(prog)s{pos_str} [options]"
+    remainder_str = " [-- ...]" if has_remainder else ""
+    parser.usage = f"%(prog)s{pos_str} [options]{remainder_str}"
 
 
 def _build_params(parser: ArgumentParser, fn) -> None:
+    """Add all parameters of *fn* to *parser*, reading decorator metadata from *fn*."""
     hints = get_type_hints(fn)
     descs = getattr(fn, _COMMAND_DESCS_ATTR, {})
     values = getattr(fn, _COMMAND_VALUES_ATTR, {})
@@ -298,19 +316,41 @@ def _build_params(parser: ArgumentParser, fn) -> None:
     for pname, param in inspect.signature(fn).parameters.items():
         if pname in ("self", "cls"):
             continue
-        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
             continue
-        _add_param(parser, pname, param, hints, descs, values, pseudos, validators, shorts, hides)
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            parser.add_argument(
+                pname,
+                nargs=REMAINDER,
+                help=SUPPRESS if pname in hides else (descs.get(pname) or "additional arguments forwarded verbatim"),
+            )
+            continue
+        _add_param(
+            parser,
+            pname,
+            param,
+            hints,
+            descs,
+            values,
+            pseudos,
+            validators,
+            shorts,
+            hides,
+        )
 
 
-def _fill_merged_parser(parser: ArgumentParser, base_fn, plugin_fn, plugin_cls, skip_pname: str) -> None:
+def _fill_merged_parser(
+    parser: ArgumentParser, base_fn, plugin_fn, plugin_cls, skip_pname: str
+) -> None:
     """Add base params + plugin params to parser, applying exclude/ignore/override rules."""
     excludes = set(getattr(plugin_cls, "cli_excludes", []))
     ignores = getattr(plugin_fn, _COMMAND_IGNORES_ATTR, set())
     plugin_params = {
-        pn for pn, pp in inspect.signature(plugin_fn).parameters.items()
+        pn
+        for pn, pp in inspect.signature(plugin_fn).parameters.items()
         if pn not in ("self", "cls")
-        and pp.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        and pp.kind
+        not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     }
 
     hints_b = get_type_hints(base_fn)
@@ -325,13 +365,27 @@ def _fill_merged_parser(parser: ArgumentParser, base_fn, plugin_fn, plugin_cls, 
     for bpname, bparam in inspect.signature(base_fn).parameters.items():
         if bpname in ("self", "cls"):
             continue
-        if bparam.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        if bparam.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
             continue
         if bpname == skip_pname or bpname in excludes:
             continue
         if bpname in plugin_params and bpname not in ignores:
             continue
-        _add_param(parser, bpname, bparam, hints_b, descs_b, values_b, pseudos_b, validators_b, shorts_b, hides_b | hides_p)
+        _add_param(
+            parser,
+            bpname,
+            bparam,
+            hints_b,
+            descs_b,
+            values_b,
+            pseudos_b,
+            validators_b,
+            shorts_b,
+            hides_b | hides_p,
+        )
 
     hints_p = get_type_hints(plugin_fn)
     descs_p = getattr(plugin_fn, _COMMAND_DESCS_ATTR, {})
@@ -344,11 +398,29 @@ def _fill_merged_parser(parser: ArgumentParser, base_fn, plugin_fn, plugin_cls, 
     for ppname, ppparam in inspect.signature(plugin_fn).parameters.items():
         if ppname in ("self", "cls"):
             continue
-        if ppparam.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        if ppparam.kind == inspect.Parameter.VAR_KEYWORD:
+            continue
+        if ppparam.kind == inspect.Parameter.VAR_POSITIONAL:
+            extra.add_argument(
+                ppname,
+                nargs=REMAINDER,
+                help=SUPPRESS if ppname in hides_p else (descs_p.get(ppname) or "additional arguments forwarded verbatim"),
+            )
             continue
         if ppname in ignores:
             continue
-        _add_param(extra, ppname, ppparam, hints_p, descs_p, values_p, pseudos_p, validators_p, shorts_p, hides_p)
+        _add_param(
+            extra,
+            ppname,
+            ppparam,
+            hints_p,
+            descs_p,
+            values_p,
+            pseudos_p,
+            validators_p,
+            shorts_p,
+            hides_p,
+        )
 
 
 def _resolve_choices(spec) -> list | None:
@@ -369,7 +441,10 @@ def _build_positionals_parser(fn) -> ArgumentParser:
     for pname, param in inspect.signature(fn).parameters.items():
         if pname in ("self", "cls"):
             continue
-        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        if param.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
             continue
         if param.default is not inspect.Parameter.empty:
             continue
@@ -403,8 +478,16 @@ def _resolve_from_ns(fn, ns) -> tuple | None:
 
 
 class _RichHelpAction(_argparse.Action):
+    """Argparse action that renders Rich-formatted help instead of the default formatter."""
+
     def __init__(self, option_strings, dest=SUPPRESS, default=SUPPRESS, help=None):
-        super().__init__(option_strings=option_strings, dest=dest, default=default, nargs=0, help=help)
+        super().__init__(
+            option_strings=option_strings,
+            dest=dest,
+            default=default,
+            nargs=0,
+            help=help,
+        )
 
     def __call__(self, parser, _namespace, _values, _option_string=None):
         _rich_help(parser)
@@ -412,12 +495,12 @@ class _RichHelpAction(_argparse.Action):
 
 
 def _rich_help(parser: ArgumentParser) -> None:
-    # Build usage directly from parser.usage template to avoid locale issues with format_usage()
+    """Print Rich-formatted help for *parser* to the console."""
     usage_body = (parser.usage or "%(prog)s [options]") % {"prog": parser.prog}
     usage_line = Text()
     usage_line.append("usage: ", style="cli.section")
     usage_line.append(parser.prog, style="cli.prog")
-    rest = usage_body[len(parser.prog):]
+    rest = usage_body[len(parser.prog) :]
     if rest:
         usage_line.append(rest, style="dim")
     console.print(usage_line)
@@ -428,7 +511,8 @@ def _rich_help(parser: ArgumentParser) -> None:
 
     for group in parser._action_groups:
         visible = [
-            a for a in group._group_actions
+            a
+            for a in group._group_actions
             if isinstance(a, _argparse._SubParsersAction) or a.help != SUPPRESS
         ]
         if not visible:
@@ -442,6 +526,7 @@ _HELP_COL = 30
 
 
 def _render_lhs_help(lhs: Text, help_text: str) -> None:
+    """Print *lhs* padded to ``_HELP_COL``, then *help_text*; wraps to next line if lhs is too wide."""
     if len(lhs.plain) >= _HELP_COL:
         console.print(lhs)
         if help_text:
@@ -453,6 +538,7 @@ def _render_lhs_help(lhs: Text, help_text: str) -> None:
 
 
 def _render_actions(actions) -> None:
+    """Render a list of argparse actions as styled Rich text rows."""
     for action in actions:
         if isinstance(action, _argparse._SubParsersAction):
             for choice in action._choices_actions:
@@ -466,7 +552,9 @@ def _render_actions(actions) -> None:
             for i, flag in enumerate(action.option_strings):
                 if i:
                     lhs.append(", ", style="cli.metavar")
-                style = "cli.flag.short" if not flag.startswith("--") else "cli.flag.long"
+                style = (
+                    "cli.flag.short" if not flag.startswith("--") else "cli.flag.long"
+                )
                 lhs.append(flag, style=style)
             if action.metavar:
                 lhs.append(f" {action.metavar}", style="cli.metavar")
@@ -480,30 +568,46 @@ def _render_actions(actions) -> None:
 
 
 def _make_parser(prog: str, desc: str) -> ArgumentParser:
-    parser = ArgumentParser(prog=prog, description=desc, add_help=False, formatter_class=RawDescriptionHelpFormatter)
-    parser.add_argument("-h", "--help", action=_RichHelpAction, default=SUPPRESS, help="show this help message and exit")
+    """Create a base ArgumentParser with ``add_help=False`` and our Rich help action wired in."""
+    parser = ArgumentParser(prog=prog, description=desc, add_help=False)
+    parser.add_argument(
+        "-h",
+        "--help",
+        action=_RichHelpAction,
+        default=SUPPRESS,
+        help="show this help message and exit",
+    )
     return parser
 
 
-def _run_command(cls, prog: str, desc: str, method_name: str, commands: dict, argv: list[str]) -> None:
+def _run_command(
+    cls, prog: str, desc: str, method_name: str, commands: dict, argv: list[str]
+) -> None:
+    """Two-phase parse and dispatch for a single command.
+
+    Phase 1 — parse positionals only to detect which resolver (if any) applies.
+    Phase 2 — build the full parser (merged base+plugin or plain), parse, and call.
+    """
     fn, is_classmethod = commands[method_name]
     cmd_desc = getattr(fn, _COMMAND_DESC_ATTR, None) or inspect.getdoc(fn) or desc
 
-    # Phase 1: parse positionals only to discover which resolver applies
     pos_ns, _ = _build_positionals_parser(fn).parse_known_args(argv)
     resolver = _resolve_from_ns(fn, pos_ns)
 
-    # Phase 2: build full parser with resolved context
     parser = _make_parser(prog, cmd_desc)
     extra_kwargs = {}
     parse_argv = argv
     if resolver:
         pname, choice_val, plugin_cls, raw_fn = resolver
         parser.prog = f"{prog} {choice_val}"
-        parser.description = getattr(raw_fn, _COMMAND_DESC_ATTR, None) or inspect.getdoc(raw_fn) or cmd_desc
+        parser.description = (
+            getattr(raw_fn, _COMMAND_DESC_ATTR, None)
+            or inspect.getdoc(raw_fn)
+            or cmd_desc
+        )
         _fill_merged_parser(parser, fn, raw_fn, plugin_cls, pname)
         idx = next((i for i, a in enumerate(argv) if a.lower() == choice_val), None)
-        parse_argv = argv[:idx] + argv[idx + 1:] if idx is not None else argv
+        parse_argv = argv[:idx] + argv[idx + 1 :] if idx is not None else argv
         extra_kwargs = {pname: choice_val}
     else:
         _build_params(parser, fn)
@@ -512,42 +616,36 @@ def _run_command(cls, prog: str, desc: str, method_name: str, commands: dict, ar
     namespace = parser.parse_args(parse_argv)
 
     try:
-        target = getattr(cls, method_name) if is_classmethod else getattr(cls(), method_name)
-        target(**{**vars(namespace), **extra_kwargs})
+        target = (
+            getattr(cls, method_name) if is_classmethod else getattr(cls(), method_name)
+        )
+        ns_dict = {**vars(namespace), **extra_kwargs}
+        var_pos = next(
+            (n for n, p in inspect.signature(fn).parameters.items()
+             if p.kind == inspect.Parameter.VAR_POSITIONAL),
+            None,
+        )
+        if var_pos:
+            pos_names = [
+                n for n, p in inspect.signature(fn).parameters.items()
+                if n not in ("self", "cls")
+                and p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+                and p.default is inspect.Parameter.empty
+            ]
+            pos_args = [ns_dict.pop(n) for n in pos_names if n in ns_dict]
+            remainder = ns_dict.pop(var_pos, [])
+            if remainder and remainder[0] == "--":
+                remainder = remainder[1:]
+            target(*pos_args, *remainder, **ns_dict)
+        else:
+            target(**ns_dict)
     except Exception as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         sys.exit(1)
 
 
-def _run(cls, argv: list[str] | None) -> None:
-    argv = argv if argv is not None else sys.argv[1:]
-    prog = getattr(cls, _CLI_NAME_ATTR, cls.__name__.lower())
-    desc = getattr(cls, _CLI_DESC_ATTR, "")
-    commands = _collect_commands(cls)
-
-    # Phase 1a: for multi-command tools, identify which command to run
-    if len(commands) > 1:
-        cmd_parser = ArgumentParser(add_help=False)
-        cmd_parser.add_argument("subcommand", nargs="?",
-                                choices=[_snake_to_kebab(k) for k in commands])
-        cmd_ns, _ = cmd_parser.parse_known_args(
-            [a for a in argv if a not in ("-h", "--help")]
-        )
-        if cmd_ns.subcommand is None:
-            _show_commands_help(prog, desc, commands)
-            return
-        method_name = next(k for k in commands if _snake_to_kebab(k) == cmd_ns.subcommand)
-        idx = argv.index(cmd_ns.subcommand)
-        argv = argv[:idx] + argv[idx + 1:]
-        prog = f"{prog} {cmd_ns.subcommand}"
-    else:
-        method_name = next(iter(commands))
-
-    # Phase 1b + 2: resolver detection and full parser — same path for all tools
-    _run_command(cls, prog, desc, method_name, commands, argv)
-
-
 def _show_commands_help(prog: str, desc: str, commands: dict) -> None:
+    """Render top-level help listing all available subcommands."""
     parser = _make_parser(prog, desc)
     parser.usage = "%(prog)s <command> [options]"
     subs = parser.add_subparsers(title="commands", metavar="COMMAND")
@@ -555,3 +653,33 @@ def _show_commands_help(prog: str, desc: str, commands: dict) -> None:
         cmd_doc = getattr(fn, _COMMAND_DESC_ATTR, None) or inspect.getdoc(fn) or ""
         subs.add_parser(_snake_to_kebab(method_name), help=cmd_doc)
     _rich_help(parser)
+
+
+def _run(cls, argv: list[str] | None) -> None:
+    """Entry point injected as ``cls.main``.  Routes to a command and dispatches."""
+    argv = argv if argv is not None else sys.argv[1:]
+    prog = getattr(cls, _CLI_NAME_ATTR, cls.__name__.lower())
+    desc = getattr(cls, _CLI_DESC_ATTR, "")
+    commands = _collect_commands(cls)
+
+    if len(commands) > 1:
+        cmd_parser = ArgumentParser(add_help=False)
+        cmd_parser.add_argument(
+            "subcommand", nargs="?", choices=[_snake_to_kebab(k) for k in commands]
+        )
+        cmd_ns, _ = cmd_parser.parse_known_args(
+            [a for a in argv if a not in ("-h", "--help")]
+        )
+        if cmd_ns.subcommand is None:
+            _show_commands_help(prog, desc, commands)
+            return
+        method_name = next(
+            k for k in commands if _snake_to_kebab(k) == cmd_ns.subcommand
+        )
+        idx = argv.index(cmd_ns.subcommand)
+        argv = argv[:idx] + argv[idx + 1 :]
+        prog = f"{prog} {cmd_ns.subcommand}"
+    else:
+        method_name = next(iter(commands))
+
+    _run_command(cls, prog, desc, method_name, commands, argv)

@@ -7,7 +7,7 @@ from climplicit import command, tool
 console = Console()
 
 
-@tool("foobar", desc="Process and inspect text files")
+@tool("file-processor", desc="Process and inspect text files")
 class FileProcessor:
     """A tool for processing and inspecting text files."""
 
@@ -27,7 +27,9 @@ class FileProcessor:
         if uppercase:
             lines = [l.upper() for l in lines]
         output_file.write_text("\n".join(lines) + "\n", encoding=encoding)
-        console.print(f"[green]Wrote {len(lines)} lines to[/green] [cyan]{output_file}[/cyan]")
+        console.print(
+            f"[green]Wrote {len(lines)} lines to[/green] [cyan]{output_file}[/cyan]"
+        )
 
     @command
     def inspect(

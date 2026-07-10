@@ -1,13 +1,14 @@
 """Tests for climplicit.core — CLI derivation from class definitions."""
+
 from __future__ import annotations
 
 import pytest
 from climplicit import command, tool
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def run(cls, argv):
     """Run a tool and return captured stdout, or raise SystemExit for --help."""
@@ -24,6 +25,7 @@ def help_output(cls, argv, capsys):
 # ---------------------------------------------------------------------------
 # Basic dispatch
 # ---------------------------------------------------------------------------
+
 
 class TestSingleCommand:
     def test_positional_and_optional(self, capsys):
@@ -104,6 +106,7 @@ class TestMultiCommand:
 # ---------------------------------------------------------------------------
 # @command decorator parameters
 # ---------------------------------------------------------------------------
+
 
 class TestDescs:
     def test_desc_appears_in_help(self, capsys):
@@ -285,6 +288,7 @@ class TestDesc:
 # Resolver / plugin pattern
 # ---------------------------------------------------------------------------
 
+
 class TestResolvers:
     @pytest.fixture(autouse=True)
     def setup(self):
@@ -298,14 +302,12 @@ class TestResolvers:
         class FastBackend(Backend):
             @classmethod
             @command(descs={"threads": "Thread count"})
-            def cli_params(cls, threads: int = 4):
-                ...
+            def cli_params(cls, threads: int = 4): ...
 
         class SlowBackend(Backend):
             @classmethod
             @command()
-            def cli_params(cls, retries: int = 1):
-                ...
+            def cli_params(cls, retries: int = 1): ...
 
         @tool("resolver-tool")
         class ResolverTool:
@@ -339,7 +341,8 @@ class TestResolvers:
 
         class B2:
             @classmethod
-            def get(cls, name): return Plugin2
+            def get(cls, name):
+                return Plugin2
 
         class Plugin2(B2):
             @classmethod
@@ -368,13 +371,13 @@ class TestIgnores:
     def test_base_wins_for_ignored_param(self, capsys):
         class Backend:
             @classmethod
-            def get(cls, name): return PluginIgnore
+            def get(cls, name):
+                return PluginIgnore
 
         class PluginIgnore(Backend):
             @classmethod
             @command(ignores=["level"], descs={"level": "plugin level"})
-            def cli_params(cls, level: int = 99):
-                ...
+            def cli_params(cls, level: int = 99): ...
 
         @tool("ignores-tool")
         class IgnoresTool:
@@ -395,6 +398,7 @@ class TestIgnores:
 # ---------------------------------------------------------------------------
 # Help rendering
 # ---------------------------------------------------------------------------
+
 
 class TestHelp:
     def test_usage_line(self, capsys):
@@ -421,9 +425,9 @@ class TestHelp:
         assert "file_in" not in out
         assert "--max-count" in out
 
-    def test_multi_command_panel(self, capsys):
-        @tool("panel-tool", desc="Panel description")
-        class PanelTool:
+    def test_multi_command_help(self, capsys):
+        @tool("multi-help-tool", desc="Multi description")
+        class MultiHelpTool:
             @classmethod
             @command
             def alpha(cls):
@@ -434,11 +438,12 @@ class TestHelp:
             def beta(cls):
                 pass
 
-        PanelTool.main(["--help"])
+        MultiHelpTool.main(["--help"])
         out = capsys.readouterr().out
         assert "alpha" in out
         assert "beta" in out
-        assert "Panel description" in out
+        assert "Multi description" in out
+        assert "│" in out
 
     def test_subcommand_help(self, capsys):
         @tool("sub-help-tool")
@@ -457,3 +462,128 @@ class TestHelp:
         assert "Alpha help" in out
         assert "The x value" in out
         assert "--y" in out
+
+    def test_resolver_extra_options_group(self, capsys):
+        class B:
+            @classmethod
+            def get(cls, _name):
+                return P
+
+        class P(B):
+            @classmethod
+            @command(descs={"workers": "Thread count"})
+            def cli_params(cls, workers: int = 2): ...
+
+        @tool("extra-opts-tool")
+        class ExtraOptsTool:
+            @classmethod
+            @command(
+                values={"backend": ["p"]},
+                resolvers={"backend": (B.get, "cli_params")},
+            )
+            def run(cls, backend: str, **kwargs):
+                pass
+
+        out = help_output(ExtraOptsTool, ["p"], capsys)
+        assert "extra options" in out
+        assert "--workers" in out
+
+
+# ---------------------------------------------------------------------------
+# Tool-level features
+# ---------------------------------------------------------------------------
+
+
+class TestToolDecorator:
+    def test_desc_from_class_docstring(self, capsys):
+        @tool("docstring-tool")
+        class DocstringTool:
+            """Description from docstring."""
+
+            @classmethod
+            @command
+            def run(cls): ...
+
+        out = help_output(DocstringTool, [], capsys)
+        assert "Description from docstring." in out
+
+    def test_desc_kwarg_overrides_docstring(self, capsys):
+        @tool("kwarg-desc-tool", desc="Kwarg wins")
+        class KwargDescTool:
+            """Docstring loses."""
+
+            @classmethod
+            @command
+            def run(cls): ...
+
+        out = help_output(KwargDescTool, [], capsys)
+        assert "Kwarg wins" in out
+        assert "Docstring loses." not in out
+
+    def test_registry_populated(self):
+        from climplicit import REGISTRY
+
+        @tool("registry-test-tool")
+        class RegistryTestTool:
+            @classmethod
+            @command
+            def run(cls): ...
+
+        assert "registry-test-tool" in REGISTRY
+        assert REGISTRY["registry-test-tool"]["cls"] is RegistryTestTool
+
+    def test_instance_method_dispatch(self, capsys):
+        @tool("instance-tool")
+        class InstanceTool:
+            @command
+            def greet(self, name: str):
+                print(f"hi {name}")
+
+        InstanceTool.main(["world"])
+        assert "hi world" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# VAR_POSITIONAL / remainder forwarding
+# ---------------------------------------------------------------------------
+
+
+class TestRemainder:
+    def test_remainder_forwarded(self, capsys):
+        @tool("remainder-tool")
+        class RemainderTool:
+            @classmethod
+            @command
+            def run(cls, name: str, *args):
+                print(name, list(args))
+
+        RemainderTool.main(["world", "--", "--verbose", "--output", "file.txt"])
+        out = capsys.readouterr().out
+        assert "world" in out
+        assert "--verbose" in out
+        assert "--output" in out
+        assert "file.txt" in out
+
+    def test_remainder_empty(self, capsys):
+        @tool("remainder-empty-tool")
+        class RemainderEmptyTool:
+            @classmethod
+            @command
+            def run(cls, name: str, *args):
+                print(name, list(args))
+
+        RemainderEmptyTool.main(["world"])
+        out = capsys.readouterr().out
+        assert "world" in out
+        assert "[]" in out
+
+    def test_remainder_in_usage(self, capsys):
+        @tool("remainder-usage-tool")
+        class RemainderUsageTool:
+            @classmethod
+            @command
+            def run(cls, name: str, *args):
+                pass
+
+        out = help_output(RemainderUsageTool, [], capsys)
+        assert "[-- ...]" in out
