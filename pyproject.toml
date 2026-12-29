@@ -1,20 +1,36 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "climplicit"
-version = "0.1.0"
+version = "0.2.0"
 description = "Derive CLIs implicitly from decorators."
 readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tobias Heß", email = "tobias.hess@variability.dev" }]
+keywords = ["cli", "command-line", "argparse", "decorators"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+]
 dependencies = [
     "rich>=13.0",
-    "hatchling",
 ]
 
 [project.optional-dependencies]
-dev = ["editables"]
+dev = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/h3ssto/climplicit"
+Issues = "https://github.com/h3ssto/climplicit/issues"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [project.scripts]
 climplicit-generate = "climplicit.generate:GenerateCLI.main"

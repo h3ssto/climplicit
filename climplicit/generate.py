@@ -64,7 +64,7 @@ def _install_venv_script(name: str, cls) -> None:
 def _load_folder(where: Path) -> None:
     """Import all packages under *where*, adding *where* and its parent to sys.path."""
     where = where.resolve()
-    sys.path.insert(0, str(where.parent))  # siblings (e.g. util/) resolvable
+    sys.path.insert(0, str(where.parent))  # sibling packages resolvable
     sys.path.insert(0, str(where))  # packages inside folder resolvable
     errors: list[str] = []
     for info in pkgutil.walk_packages(
@@ -89,8 +89,10 @@ def _discovered() -> dict:
 )
 class GenerateCLI:
     @command(
-        descs={"folder": "Source root containing your packages"},
-        hides=["print_scripts"],
+        descs={
+            "folder": "Source root containing your packages",
+            "print_scripts": "Also print a [project.scripts] block",
+        },
     )
     def install(
         self,
@@ -100,6 +102,9 @@ class GenerateCLI:
         """(Re)create venv scripts for @tool classes in the given folder."""
         if not os.environ.get("VIRTUAL_ENV"):
             console.print("[bold red]No active venv.[/bold red] Activate one first.")
+            sys.exit(1)
+        if not Path(folder).is_dir():
+            console.print(f"[bold red]Not a folder:[/bold red] {folder}")
             sys.exit(1)
         _load_folder(Path(folder))
         found = _discovered()
